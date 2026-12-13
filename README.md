@@ -1,5 +1,9 @@
 # Space
 
+[![CI](https://github.com/ArmanX-Labs/space/actions/workflows/ci.yml/badge.svg)](https://github.com/ArmanX-Labs/space/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ArmanX-Labs/space)](https://github.com/ArmanX-Labs/space/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Space** (`com.space.app`) is a cross-platform personal cloud storage system powered by Telegram MTProto (`grammers`) and your Telegram **Saved Messages**. It pairs a Rust backend (`axum` + SQLite VFS + optional `tauri` desktop shell) with a Liquid Glass React UI that runs across **macOS, Windows, Linux, Web/PWA, Android, and iOS**.
 
 ---
@@ -270,3 +274,12 @@ To bake Telegram API credentials into CI/release builds, set `TELEGRAM_API_ID` a
 - **Telegram Credentials**: For public forks or multi-user deployments, configure your own `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from `my.telegram.org` rather than sharing personal API keys.
 - **Session Persistence**: Your Telegram MTProto `.session` file grants access to your Telegram account. Keep `DATA_DIR` private and back it up securely; never commit `.session` or `.env` files to Git.
 - **Transport Encryption**: Always expose remote web/mobile backends behind HTTPS (handled automatically by Caddy when `FLYTE_DOMAIN` is set to your domain).
+
+---
+
+## Contributing, Changelog & License
+
+- See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local setup and PR checks.
+- See [`SECURITY.md`](SECURITY.md) for vulnerability reporting and session protection guidelines.
+- See [`CHANGELOG.md`](CHANGELOG.md) for version history.
+- Released under the [MIT License](LICENSE).
