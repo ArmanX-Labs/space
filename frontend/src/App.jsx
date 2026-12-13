@@ -922,7 +922,11 @@ export default function App() {
         <AnimatePresence mode="wait">
           <motion.div
             key={`${activeView}:${currentPath}:${viewMode}`}
-            className="view-stage"
+            className={`view-stage ${
+              !loadingList && filteredFiles.length > 0 && viewMode === 'list'
+                ? 'is-list-view'
+                : 'is-scroll-view'
+            }`}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
@@ -989,33 +993,35 @@ export default function App() {
                   <span>Size</span>
                   <span style={{ textAlign: 'right' }}>Actions</span>
                 </div>
-                {filteredFiles.map((file) => (
-                  <div
-                    key={file.id || file.name}
-                    className="file-list-row"
-                    onClick={() => handleFileClick(file)}
-                  >
-                    <div className="list-name-cell">
-                      <FileThumbnail
-                        file={file}
-                        variant="row"
-                        fallbackIcon={getIcon(file, true)}
-                      />
-                      <span className="file-name" title={file.name}>{file.name}</span>
+                <div className="file-list-body">
+                  {filteredFiles.map((file) => (
+                    <div
+                      key={file.id || file.name}
+                      className="file-list-row"
+                      onClick={() => handleFileClick(file)}
+                    >
+                      <div className="list-name-cell">
+                        <FileThumbnail
+                          file={file}
+                          variant="row"
+                          fallbackIcon={getIcon(file, true)}
+                        />
+                        <span className="file-name" title={file.name}>{file.name}</span>
+                      </div>
+                      <span className="list-meta-cell">
+                        {formatDate(activeView === 'trash' ? file.trashed_at : file.modified_at)}
+                      </span>
+                      <span className="list-meta-cell">
+                        {file.isUploading
+                          ? (file.uploadLabel || 'Uploading...')
+                          : file.node_type === 'Directory'
+                            ? '—'
+                            : formatBytes(file.size)}
+                      </span>
+                      <div className="list-actions-cell">{renderCardActions(file)}</div>
                     </div>
-                    <span className="list-meta-cell">
-                      {formatDate(activeView === 'trash' ? file.trashed_at : file.modified_at)}
-                    </span>
-                    <span className="list-meta-cell">
-                      {file.isUploading
-                        ? (file.uploadLabel || 'Uploading...')
-                        : file.node_type === 'Directory'
-                          ? '—'
-                          : formatBytes(file.size)}
-                    </span>
-                    <div className="list-actions-cell">{renderCardActions(file)}</div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             )}
           </motion.div>

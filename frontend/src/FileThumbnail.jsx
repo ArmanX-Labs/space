@@ -65,7 +65,7 @@ function FileThumbnailInner({ file, kind, variant, fallbackIcon }) {
     const node = hostRef.current;
     if (!node) return undefined;
 
-    const rootEl = node.closest('.main-content') || null;
+    const rootEl = node.closest('.file-list-body, .view-stage, .main-content') || null;
     let disposed = false;
 
     const activate = () => {

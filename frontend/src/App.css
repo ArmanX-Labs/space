@@ -128,19 +128,31 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 6px 14px 104px 14px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior-y: contain;
-  touch-action: pan-y;
+  padding: 6px 14px 14px 14px;
+  overflow: hidden;
   border-radius: var(--radius-xl);
   transition: background-color 0.2s ease;
 }
 
 .view-stage {
-  flex-shrink: 0;
+  flex: 1;
+  min-height: 0;
   width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.view-stage.is-scroll-view {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  padding-bottom: 92px;
+}
+
+.view-stage.is-list-view {
+  overflow: hidden;
 }
 
 .main-content.drag-over {
@@ -590,7 +602,9 @@
 
 /* List View */
 .file-list {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  max-height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--surface-card);
@@ -610,6 +624,7 @@
 }
 
 .file-list-header {
+  flex-shrink: 0;
   font-size: 0.74rem;
   font-weight: 600;
   text-transform: uppercase;
@@ -617,6 +632,17 @@
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-subtle);
   background: rgba(255, 255, 255, 0.02);
+}
+
+.file-list-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  padding-bottom: 64px;
 }
 
 .file-list-row {
@@ -1248,8 +1274,16 @@
   }
 
   .main-content {
-    padding: max(12px, env(safe-area-inset-top)) 12px calc(154px + env(safe-area-inset-bottom)) 12px;
+    padding: max(12px, env(safe-area-inset-top)) 12px 0 12px;
     border-radius: 0;
+  }
+
+  .view-stage.is-scroll-view {
+    padding-bottom: calc(154px + env(safe-area-inset-bottom));
+  }
+
+  .view-stage.is-list-view {
+    padding-bottom: calc(80px + env(safe-area-inset-bottom));
   }
 
   .header {

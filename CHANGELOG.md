@@ -4,6 +4,12 @@ All notable changes to **Space** are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1]
+
+### Fixed
+- **Inner List Card Scrolling**: Kept the `.file-list` card container and its column header fixed while rows scroll smoothly inside `.file-list-body`
+- **Overlaid `+` Action Button**: Overlaid the bottom-right `+` floating action button cleanly over the list card while preserving bottom scroll clearance for row actions
+
 ## [0.5.0]
 
 ### Added
