@@ -5,10 +5,12 @@ import {
   File,
   FileText,
   FileImage,
+  FileUp,
+  FolderPlus,
+  Image as ImageIcon,
   Film,
   Music,
   Trash2,
-  Upload,
   Plus,
   ChevronLeft,
   ChevronRight,
@@ -47,9 +49,10 @@ import {
 import Login from './Login';
 import PdfPreview from './PdfPreview';
 import FileThumbnail from './FileThumbnail';
+import { clearThumbnailCache } from './thumbnail';
 import './App.css';
 
-const EASE_OUT_EXPO = [0.16, 1, 0.3, 1];
+const EASE_OUT_EXPO = [0.22, 1, 0.36, 1];
 
 export default function App() {
   const [isAuthorized, setIsAuthorized] = useState(null);
@@ -88,10 +91,15 @@ export default function App() {
   const [previewState, setPreviewState] = useState({ loading: false, error: '', data: null });
   const [downloadingPreview, setDownloadingPreview] = useState(false);
 
-  // Toasts
+  // Toasts & FAB
   const [toasts, setToasts] = useState([]);
+  const [isFabOpen, setIsFabOpen] = useState(false);
   const fileInputRef = useRef(null);
+  const photoInputRef = useRef(null);
   const searchInputRef = useRef(null);
+  const mainContentRef = useRef(null);
+  const syncInFlightRef = useRef(false);
+  const lastSyncAtRef = useRef(0);
 
   const showToast = useCallback((message, type = 'success') => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -211,20 +219,49 @@ export default function App() {
     };
   }, [isAuthorized, activeView, currentPath, syncVersion, handleSessionError]);
 
+  const runAutoSync = useCallback(async (force = false) => {
+    if (syncInFlightRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastSyncAtRef.current < 20000) return;
+
+    syncInFlightRef.current = true;
+    setSyncing(true);
+    try {
+      const report = await syncNow();
+      lastSyncAtRef.current = Date.now();
+      if (report?.localChanged) {
+        setSyncVersion((v) => v + 1);
+      }
+    } catch (e) {
+      console.error('Automatic metadata sync error:', e);
+      handleSessionError(e);
+    } finally {
+      syncInFlightRef.current = false;
+      setSyncing(false);
+    }
+  }, [handleSessionError]);
+
   useEffect(() => {
-    if (!isAuthorized) return;
+    if (!isAuthorized) return undefined;
     let cancelled = false;
-    syncNow()
-      .then((report) => {
-        if (!cancelled && report?.localChanged) {
-          setSyncVersion((v) => v + 1);
-        }
-      })
-      .catch((e) => console.error('Initial metadata sync error:', e));
+    Promise.resolve().then(() => {
+      if (!cancelled) runAutoSync(true);
+    });
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        runAutoSync(false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [isAuthorized]);
+  }, [isAuthorized, runAutoSync]);
 
   useEffect(() => {
     if (!isAuthorized || activeView !== 'files') return;
@@ -251,7 +288,7 @@ export default function App() {
     };
   }, [isAuthorized, activeView, doUpload]);
 
-  // Keyboard shortcuts: Escape closes modals, Cmd+K / '/' focuses Search
+  // Keyboard shortcuts: Escape closes modals/FAB, Cmd+K / '/' focuses Search
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -261,6 +298,7 @@ export default function App() {
         else if (moveTarget) setMoveTarget(null);
         else if (permDeleteTarget && !busyAction) setPermDeleteTarget(null);
         else if (isEmptyTrashModalOpen && !busyAction) setIsEmptyTrashModalOpen(false);
+        else if (isFabOpen) setIsFabOpen(false);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -275,7 +313,26 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [previewFile, isFolderModalOpen, renameTarget, moveTarget, permDeleteTarget, isEmptyTrashModalOpen, busyAction]);
+  }, [previewFile, isFolderModalOpen, renameTarget, moveTarget, permDeleteTarget, isEmptyTrashModalOpen, busyAction, isFabOpen]);
+
+  const navigateToPath = useCallback((nextPath) => {
+    setIsFabOpen(false);
+    if (nextPath === currentPath) return;
+    setFiles([]);
+    setLoadingList(true);
+    setCurrentPath(nextPath);
+    mainContentRef.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [currentPath]);
+
+  const switchActiveView = useCallback((nextView) => {
+    setIsFabOpen(false);
+    setSearchQuery('');
+    if (nextView === activeView) return;
+    setFiles([]);
+    setLoadingList(true);
+    setActiveView(nextView);
+    mainContentRef.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [activeView]);
 
   const changeViewMode = (mode) => {
     setViewMode(mode);
@@ -338,7 +395,8 @@ export default function App() {
     return <File size={size} color="rgba(226, 232, 240, 0.72)" strokeWidth={1.65} />;
   };
 
-  const handleUploadClick = async () => {
+  const handleUploadFileClick = async () => {
+    setIsFabOpen(false);
     if (window.__TAURI__ && window.__TAURI__.dialog) {
       try {
         const selected = await window.__TAURI__.dialog.open({ multiple: true });
@@ -356,6 +414,41 @@ export default function App() {
     } else {
       fileInputRef.current?.click();
     }
+  };
+
+  const handleUploadPhotoClick = async () => {
+    setIsFabOpen(false);
+    if (window.__TAURI__ && window.__TAURI__.dialog) {
+      try {
+        const selected = await window.__TAURI__.dialog.open({
+          multiple: true,
+          filters: [
+            {
+              name: 'Photos',
+              extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'bmp', 'svg'],
+            },
+          ],
+        });
+        if (selected) {
+          const paths = Array.isArray(selected) ? selected : [selected];
+          for (const p of paths) {
+            const name = await window.__TAURI__.path.basename(p);
+            await doUpload(p, null, name);
+          }
+        }
+      } catch (e) {
+        console.error(e);
+        showToast(e?.message || String(e), 'error');
+      }
+    } else {
+      photoInputRef.current?.click();
+    }
+  };
+
+  const handleNewFolderClick = () => {
+    setIsFabOpen(false);
+    setNewFolderName('');
+    setIsFolderModalOpen(true);
   };
 
   const handleWebFileChange = async (e) => {
@@ -496,7 +589,7 @@ export default function App() {
   const handleFileClick = async (file) => {
     if (file.isUploading || activeView === 'trash') return;
     if (file.node_type === 'Directory') {
-      setCurrentPath(itemVirtualPath(file.name));
+      navigateToPath(itemVirtualPath(file.name));
       return;
     }
 
@@ -541,37 +634,16 @@ export default function App() {
   const handleBack = () => {
     const segments = currentPath.split('/').filter((p) => p.length > 0);
     segments.pop();
-    setCurrentPath(segments.length > 0 ? `/${segments.join('/')}` : '/');
-  };
-
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      const report = await syncNow();
-      await refreshView();
-      if (report?.localChanged && report?.pushed) {
-        showToast('Synced & merged changes');
-      } else if (report?.localChanged) {
-        showToast('Updated from Telegram');
-      } else if (report?.pushed) {
-        showToast('Saved changes to Telegram');
-      } else {
-        showToast('Up to date');
-      }
-    } catch (err) {
-      if (!handleSessionError(err)) {
-        showToast(`Sync failed: ${err?.message || err}`, 'error');
-      }
-    } finally {
-      setSyncing(false);
-    }
+    navigateToPath(segments.length > 0 ? `/${segments.join('/')}` : '/');
   };
 
   const handleLogout = async () => {
     await logout();
+    clearThumbnailCache();
     setFiles([]);
     setCurrentPath('/');
     setActiveView('files');
+    setIsFabOpen(false);
     setIsAuthorized(false);
   };
 
@@ -630,7 +702,7 @@ export default function App() {
 
   if (isAuthorized === null) {
     return (
-      <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+      <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
         Connecting to Space...
       </div>
     );
@@ -656,10 +728,7 @@ export default function App() {
         <div className="nav-group">
           <div
             className={`nav-item ${activeView === 'files' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveView('files');
-              setSearchQuery('');
-            }}
+            onClick={() => switchActiveView('files')}
           >
             {activeView === 'files' && (
               <motion.div
@@ -674,10 +743,7 @@ export default function App() {
 
           <div
             className={`nav-item ${activeView === 'trash' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveView('trash');
-              setSearchQuery('');
-            }}
+            onClick={() => switchActiveView('trash')}
           >
             {activeView === 'trash' && (
               <motion.div
@@ -698,6 +764,7 @@ export default function App() {
       </div>
 
       <div
+        ref={mainContentRef}
         className={`main-content ${dragOver ? 'drag-over' : ''}`}
         onDragOver={(e) => {
           if (activeView === 'files' && !window.__TAURI__) {
@@ -725,7 +792,7 @@ export default function App() {
                 <button
                   type="button"
                   className={`crumb-btn ${breadcrumbs.length === 0 ? 'current' : ''}`}
-                  onClick={() => setCurrentPath('/')}
+                  onClick={() => navigateToPath('/')}
                 >
                   My Files
                 </button>
@@ -735,7 +802,7 @@ export default function App() {
                     <button
                       type="button"
                       className={`crumb-btn ${idx === breadcrumbs.length - 1 ? 'current' : ''}`}
-                      onClick={() => setCurrentPath(crumb.path)}
+                      onClick={() => navigateToPath(crumb.path)}
                     >
                       {crumb.label}
                     </button>
@@ -801,15 +868,21 @@ export default function App() {
               </button>
             </div>
 
-            <button
-              className="btn btn-secondary"
-              onClick={handleSync}
-              disabled={syncing}
-              title="Sync metadata across devices via Telegram"
-            >
-              <RefreshCw size={15} className={syncing ? 'spin' : ''} />
-              <span>{syncing ? 'Syncing' : 'Sync'}</span>
-            </button>
+            <AnimatePresence>
+              {syncing && (
+                <motion.div
+                  className="sync-pill"
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                  title="Syncing metadata automatically"
+                >
+                  <RefreshCw size={12} className="spin" />
+                  <span>Syncing</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {activeView === 'files' ? (
               <>
@@ -820,20 +893,14 @@ export default function App() {
                   style={{ display: 'none' }}
                   onChange={handleWebFileChange}
                 />
-                <button
-                  className="btn btn-secondary"
-                  onClick={() => {
-                    setNewFolderName('');
-                    setIsFolderModalOpen(true);
-                  }}
-                >
-                  <Plus size={15} />
-                  <span>New Folder</span>
-                </button>
-                <button className="btn btn-primary" onClick={handleUploadClick} disabled={uploading}>
-                  <Upload size={15} />
-                  <span>{uploading ? (uploadStatusText || 'Uploading...') : 'Upload'}</span>
-                </button>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  ref={photoInputRef}
+                  style={{ display: 'none' }}
+                  onChange={handleWebFileChange}
+                />
               </>
             ) : (
               files.length > 0 && (
@@ -852,120 +919,107 @@ export default function App() {
           </div>
         </div>
 
-        {loadingList && files.length === 0 ? (
-          <div className="file-grid">
-            {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="skeleton-card" />
-            ))}
-          </div>
-        ) : filteredFiles.length === 0 ? (
+        <AnimatePresence mode="wait">
           <motion.div
+            key={`${activeView}:${currentPath}:${viewMode}`}
+            className="view-stage"
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.25, ease: EASE_OUT_EXPO }}
-            className="empty-state"
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
           >
-            <div className="empty-state-icon">
-              {activeView === 'trash' ? <Trash2 size={26} strokeWidth={1.5} /> : <Folder size={26} strokeWidth={1.5} />}
-            </div>
-            <p>
-              {searchQuery
-                ? 'No matching files'
-                : activeView === 'trash'
-                  ? 'Trash is empty'
-                  : 'This folder is empty'}
-            </p>
-            <span>
-              {activeView === 'files' && !searchQuery
-                ? 'Drop files here or click Upload to store them in Telegram.'
-                : ''}
-            </span>
-          </motion.div>
-        ) : viewMode === 'grid' ? (
-          <div className="file-grid">
-            <AnimatePresence mode="popLayout">
-              {filteredFiles.map((file, idx) => (
-                <motion.div
-                  key={file.id || file.name}
-                  layout
-                  initial={{ opacity: 0, scale: 0.96, y: 8 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.94 }}
-                  transition={{ duration: 0.24, delay: Math.min(idx * 0.02, 0.16), ease: EASE_OUT_EXPO }}
-                  className="file-card"
-                  onClick={() => handleFileClick(file)}
-                >
-                  <FileThumbnail
-                    file={file}
-                    variant="card"
-                    fallbackIcon={getIcon(file, false)}
-                  />
-                  <div className="file-info">
-                    <div className="file-name" title={file.name}>{file.name}</div>
-                    <div className="file-meta">
-                      {file.isUploading
-                        ? (file.uploadLabel || 'Uploading...')
-                        : activeView === 'trash'
-                          ? `Deleted ${formatDate(file.trashed_at)}`
-                          : (file.node_type === 'Directory' ? 'Folder' : formatBytes(file.size))}
-                    </div>
-                  </div>
-                  {!file.isUploading && (
-                    <div className="card-actions">{renderCardActions(file)}</div>
-                  )}
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        ) : (
-          <motion.div
-            className="file-list"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.22, ease: EASE_OUT_EXPO }}
-          >
-            <div className="file-list-header">
-              <span>Name</span>
-              <span>{activeView === 'trash' ? 'Deleted' : 'Modified'}</span>
-              <span>Size</span>
-              <span style={{ textAlign: 'right' }}>Actions</span>
-            </div>
-            <AnimatePresence>
-              {filteredFiles.map((file) => (
-                <motion.div
-                  key={file.id || file.name}
-                  layout
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="file-list-row"
-                  onClick={() => handleFileClick(file)}
-                >
-                  <div className="list-name-cell">
+            {loadingList && files.length === 0 ? (
+              <div className="file-grid">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="skeleton-card" />
+                ))}
+              </div>
+            ) : filteredFiles.length === 0 ? (
+              <div className="empty-state">
+                <div className="empty-state-icon">
+                  {activeView === 'trash' ? <Trash2 size={26} strokeWidth={1.5} /> : <Folder size={26} strokeWidth={1.5} />}
+                </div>
+                <p>
+                  {searchQuery
+                    ? 'No matching files'
+                    : activeView === 'trash'
+                      ? 'Trash is empty'
+                      : 'This folder is empty'}
+                </p>
+                <span>
+                  {activeView === 'files' && !searchQuery
+                    ? 'Drop files here or tap + to upload or create a folder.'
+                    : ''}
+                </span>
+              </div>
+            ) : viewMode === 'grid' ? (
+              <div className="file-grid">
+                {filteredFiles.map((file) => (
+                  <div
+                    key={file.id || file.name}
+                    className="file-card"
+                    onClick={() => handleFileClick(file)}
+                  >
                     <FileThumbnail
                       file={file}
-                      variant="row"
-                      fallbackIcon={getIcon(file, true)}
+                      variant="card"
+                      fallbackIcon={getIcon(file, false)}
                     />
-                    <span className="file-name" title={file.name}>{file.name}</span>
+                    <div className="file-info">
+                      <div className="file-name" title={file.name}>{file.name}</div>
+                      <div className="file-meta">
+                        {file.isUploading
+                          ? (file.uploadLabel || 'Uploading...')
+                          : activeView === 'trash'
+                            ? `Deleted ${formatDate(file.trashed_at)}`
+                            : (file.node_type === 'Directory' ? 'Folder' : formatBytes(file.size))}
+                      </div>
+                    </div>
+                    {!file.isUploading && (
+                      <div className="card-actions">{renderCardActions(file)}</div>
+                    )}
                   </div>
-                  <span className="list-meta-cell">
-                    {formatDate(activeView === 'trash' ? file.trashed_at : file.modified_at)}
-                  </span>
-                  <span className="list-meta-cell">
-                    {file.isUploading
-                      ? (file.uploadLabel || 'Uploading...')
-                      : file.node_type === 'Directory'
-                        ? '—'
-                        : formatBytes(file.size)}
-                  </span>
-                  <div className="list-actions-cell">{renderCardActions(file)}</div>
-                </motion.div>
-              ))}
-            </AnimatePresence>
+                ))}
+              </div>
+            ) : (
+              <div className="file-list">
+                <div className="file-list-header">
+                  <span>Name</span>
+                  <span>{activeView === 'trash' ? 'Deleted' : 'Modified'}</span>
+                  <span>Size</span>
+                  <span style={{ textAlign: 'right' }}>Actions</span>
+                </div>
+                {filteredFiles.map((file) => (
+                  <div
+                    key={file.id || file.name}
+                    className="file-list-row"
+                    onClick={() => handleFileClick(file)}
+                  >
+                    <div className="list-name-cell">
+                      <FileThumbnail
+                        file={file}
+                        variant="row"
+                        fallbackIcon={getIcon(file, true)}
+                      />
+                      <span className="file-name" title={file.name}>{file.name}</span>
+                    </div>
+                    <span className="list-meta-cell">
+                      {formatDate(activeView === 'trash' ? file.trashed_at : file.modified_at)}
+                    </span>
+                    <span className="list-meta-cell">
+                      {file.isUploading
+                        ? (file.uploadLabel || 'Uploading...')
+                        : file.node_type === 'Directory'
+                          ? '—'
+                          : formatBytes(file.size)}
+                    </span>
+                    <div className="list-actions-cell">{renderCardActions(file)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </motion.div>
-        )}
+        </AnimatePresence>
 
         <AnimatePresence>
           {isFolderModalOpen && (
@@ -1298,6 +1352,102 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+      </div>
+
+      <AnimatePresence>
+        {uploading && (
+            <motion.div
+              className="upload-status-pill"
+              initial={{ opacity: 0, y: 12, scale: 0.95 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.95 }}
+              transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+            >
+              <RefreshCw size={14} className="spin" />
+              <span>{uploadStatusText || 'Uploading...'}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {activeView === 'files' && (
+          <>
+            <AnimatePresence>
+              {isFabOpen && (
+                <motion.div
+                  className="fab-backdrop"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16 }}
+                  onClick={() => setIsFabOpen(false)}
+                />
+              )}
+            </AnimatePresence>
+
+            <div className="fab-container">
+              <AnimatePresence>
+                {isFabOpen && (
+                  <motion.div
+                    className="fab-menu"
+                    initial={{ opacity: 0, scale: 0.9, y: 12 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.92, y: 10 }}
+                    transition={{ type: 'spring', stiffness: 460, damping: 30 }}
+                  >
+                    <button
+                      type="button"
+                      className="fab-menu-item"
+                      disabled={uploading}
+                      onClick={handleUploadFileClick}
+                    >
+                      <span className="fab-menu-icon">
+                        <FileUp size={16} />
+                      </span>
+                      <span>Upload File</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fab-menu-item"
+                      disabled={uploading}
+                      onClick={handleUploadPhotoClick}
+                    >
+                      <span className="fab-menu-icon is-photo">
+                        <ImageIcon size={16} />
+                      </span>
+                      <span>Upload Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fab-menu-item"
+                      onClick={handleNewFolderClick}
+                    >
+                      <span className="fab-menu-icon is-folder">
+                        <FolderPlus size={16} />
+                      </span>
+                      <span>New Folder</span>
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <button
+                type="button"
+                className="fab-main"
+                aria-label={isFabOpen ? 'Close actions' : 'Add file, photo, or folder'}
+                aria-expanded={isFabOpen}
+                onClick={() => setIsFabOpen((prev) => !prev)}
+              >
+                <motion.span
+                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                  animate={{ rotate: isFabOpen ? 45 : 0 }}
+                  transition={{ type: 'spring', stiffness: 460, damping: 28 }}
+                >
+                  <Plus size={24} strokeWidth={2.2} />
+                </motion.span>
+              </button>
+            </div>
+          </>
+        )}
 
         <div className="toast-container">
           <AnimatePresence>
@@ -1322,7 +1472,6 @@ export default function App() {
               </motion.div>
             ))}
           </AnimatePresence>
-        </div>
       </div>
     </div>
   );

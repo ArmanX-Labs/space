@@ -4,10 +4,17 @@ All notable changes to **Space** are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0]
+
 ### Added
-- Comprehensive project documentation in [README.md](README.md)
-- Open-source repository files (`LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, GitHub Issue & PR templates)
-- Updated `.env.example` with `CACHE_MAX_GB` and `FLYTE_DOMAIN`
+- **Floating `+` Action Menu**: Replaced top-bar Upload and New Folder buttons with a bottom-right `+` floating action button that opens Upload File, Upload Photo, and New Folder options
+- **Automatic Sync**: Metadata now syncs automatically when opening or returning to the app without requiring a manual Sync button click
+- **Comprehensive Docs**: Added [README.md](README.md), `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, GitHub Issue & PR templates, and updated `.env.example`
+
+### Fixed
+- **List View Scrolling**: Fixed flexbox overflow clipping in `.file-list` so scrolling works reliably on both desktop and mobile
+- **Persistent Thumbnails**: Added in-memory LRU thumbnail caching, scroll-container visibility checks, and removed `loading="lazy"` deferral so thumbnails continue rendering after navigating folders and opening files
+- **Smoother Animations**: Removed per-card `backdrop-filter` and `popLayout` layout thrashing for fluid 60fps transitions and scrolling
 
 ## [0.4.0]
 

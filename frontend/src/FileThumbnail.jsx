@@ -8,8 +8,13 @@ import {
 } from './api';
 import {
   generateThumbnailBytesFromSource,
+  getCachedThumb,
+  getThumbCacheKey,
+  invalidateCachedThumb,
   isThumbnailCandidate,
+  runWithDesktopThumbSlot,
   runWithThumbSlot,
+  setCachedThumb,
 } from './thumbnail';
 
 const MAX_LAZY_CLIENT_BYTES = {
@@ -18,50 +23,90 @@ const MAX_LAZY_CLIENT_BYTES = {
   video: 30 * 1024 * 1024,
 };
 
+function isNodeNearViewport(node, rootEl, margin = 360) {
+  const rect = node.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return false;
+  const bounds = rootEl
+    ? rootEl.getBoundingClientRect()
+    : { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
+  return (
+    rect.bottom >= bounds.top - margin &&
+    rect.top <= bounds.bottom + margin &&
+    rect.right >= bounds.left - margin &&
+    rect.left <= bounds.right + margin
+  );
+}
+
 function FileThumbnailInner({ file, kind, variant, fallbackIcon }) {
   const fileId = file?.id;
   const fileName = file?.name;
   const fileSize = file?.size;
+  const cacheKey = getThumbCacheKey(fileId, fileSize, fileName);
+  const initialCached = getCachedThumb(cacheKey);
+
   const hostRef = useRef(null);
-  const objectUrlRef = useRef(null);
   const attemptedLazyRef = useRef(false);
 
-  const [inView, setInView] = useState(typeof IntersectionObserver === 'undefined');
-  const [thumbSrc, setThumbSrc] = useState(() =>
-    !isTauri() && typeof IntersectionObserver === 'undefined' && fileId
-      ? getThumbnailEndpointUrl(fileId, fileName)
-      : null
+  const [inView, setInView] = useState(
+    Boolean(initialCached) || typeof IntersectionObserver === 'undefined'
   );
+  const [thumbSrc, setThumbSrc] = useState(() => {
+    if (initialCached) return initialCached.src;
+    if (!isTauri() && typeof IntersectionObserver === 'undefined' && fileId) {
+      return getThumbnailEndpointUrl(fileId, fileName);
+    }
+    return null;
+  });
+  const [imgLoaded, setImgLoaded] = useState(Boolean(initialCached));
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    if (inView) return undefined;
     const node = hostRef.current;
-    if (!node || typeof IntersectionObserver === 'undefined') return undefined;
+    if (!node) return undefined;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setInView(true);
-          if (!isTauri() && fileId) {
-            setThumbSrc(getThumbnailEndpointUrl(fileId, fileName));
-          }
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '240px' }
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [fileId, fileName]);
+    const rootEl = node.closest('.main-content') || null;
+    let disposed = false;
 
-  useEffect(() => {
-    return () => {
-      if (objectUrlRef.current) {
-        URL.revokeObjectURL(objectUrlRef.current);
-        objectUrlRef.current = null;
+    const activate = () => {
+      if (disposed) return;
+      disposed = true;
+      setInView(true);
+      if (!isTauri() && fileId) {
+        setThumbSrc((prev) => prev || getThumbnailEndpointUrl(fileId, fileName));
       }
+      observer?.disconnect();
     };
-  }, []);
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              if (entries.some((e) => e.isIntersecting)) {
+                activate();
+              }
+            },
+            { root: rootEl, rootMargin: '360px' }
+          )
+        : null;
+
+    if (observer) {
+      observer.observe(node);
+    }
+
+    // Immediate post-paint check so items already in view never stall behind transition frames
+    const rafId = requestAnimationFrame(() => {
+      if (!disposed && isNodeNearViewport(node, rootEl, 360)) {
+        activate();
+      }
+    });
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [inView, fileId, fileName]);
 
   const tryLazyClientThumb = useCallback(async () => {
     if (attemptedLazyRef.current || !kind || !fileId) {
@@ -90,23 +135,27 @@ function FileThumbnailInner({ file, kind, variant, fallbackIcon }) {
 
       await saveThumbnailBytes(fileId, bytes).catch(() => {});
       const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
-      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
-      objectUrlRef.current = blobUrl;
+      setCachedThumb(cacheKey, blobUrl, true);
       setThumbSrc(blobUrl);
       setFailed(false);
     } catch {
       setFailed(true);
     }
-  }, [kind, fileId, fileName, fileSize]);
+  }, [kind, fileId, fileName, fileSize, cacheKey]);
 
   useEffect(() => {
-    if (!inView || !isTauri() || !fileId) return undefined;
+    if (!inView || !isTauri() || !fileId || thumbSrc || failed) return undefined;
     let cancelled = false;
 
     const resolveDesktopThumb = async () => {
       try {
-        const url = await prepareDesktopThumbnail(fileId, fileName);
-        if (!cancelled) setThumbSrc(url);
+        const url = await runWithDesktopThumbSlot(() =>
+          prepareDesktopThumbnail(fileId, fileName)
+        );
+        if (!cancelled) {
+          setCachedThumb(cacheKey, url, false);
+          setThumbSrc(url);
+        }
       } catch {
         if (!cancelled) {
           await tryLazyClientThumb();
@@ -118,10 +167,19 @@ function FileThumbnailInner({ file, kind, variant, fallbackIcon }) {
     return () => {
       cancelled = true;
     };
-  }, [inView, fileId, fileName, tryLazyClientThumb]);
+  }, [inView, fileId, fileName, thumbSrc, failed, cacheKey, tryLazyClientThumb]);
+
+  const handleImgLoad = () => {
+    setImgLoaded(true);
+    if (cacheKey && thumbSrc && !thumbSrc.startsWith('blob:')) {
+      setCachedThumb(cacheKey, thumbSrc, false);
+    }
+  };
 
   const handleImgError = () => {
-    if (!isTauri()) {
+    invalidateCachedThumb(cacheKey, thumbSrc);
+    setImgLoaded(false);
+    if (!attemptedLazyRef.current) {
       tryLazyClientThumb();
     } else {
       setFailed(true);
@@ -142,11 +200,13 @@ function FileThumbnailInner({ file, kind, variant, fallbackIcon }) {
   if (variant === 'row') {
     return (
       <div ref={hostRef} className="list-thumb-box">
+        {!imgLoaded && <div className="thumb-fallback-layer">{fallbackIcon}</div>}
         <img
           src={thumbSrc}
           alt={file.name}
-          loading="lazy"
-          className={`list-thumb-img ${kind === 'pdf' ? 'is-pdf' : ''}`}
+          decoding="async"
+          className={`list-thumb-img ${kind === 'pdf' ? 'is-pdf' : ''} ${imgLoaded ? 'is-loaded' : ''}`}
+          onLoad={handleImgLoad}
           onError={handleImgError}
         />
       </div>
@@ -155,11 +215,13 @@ function FileThumbnailInner({ file, kind, variant, fallbackIcon }) {
 
   return (
     <div ref={hostRef} className="file-thumb-frame">
+      {!imgLoaded && <div className="thumb-fallback-layer">{fallbackIcon}</div>}
       <img
         src={thumbSrc}
         alt={file.name}
-        loading="lazy"
-        className={`file-thumb-img ${kind === 'pdf' ? 'is-pdf' : ''}`}
+        decoding="async"
+        className={`file-thumb-img ${kind === 'pdf' ? 'is-pdf' : ''} ${imgLoaded ? 'is-loaded' : ''}`}
+        onLoad={handleImgLoad}
         onError={handleImgError}
       />
       {(kind === 'video' || kind === 'pdf') && (

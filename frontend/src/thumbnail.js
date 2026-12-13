@@ -6,6 +6,63 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 const MAX_THUMB_DIM = 360;
 const JPEG_QUALITY = 0.82;
 
+const MAX_THUMB_CACHE_ENTRIES = 400;
+const resolvedThumbCache = new Map();
+
+export function getThumbCacheKey(fileId, fileSize, fileName) {
+  if (!fileId) return null;
+  return `${fileId}:${fileSize || 0}:${fileName || ''}`;
+}
+
+export function getCachedThumb(key) {
+  if (!key || !resolvedThumbCache.has(key)) return null;
+  const entry = resolvedThumbCache.get(key);
+  resolvedThumbCache.delete(key);
+  resolvedThumbCache.set(key, entry);
+  return entry;
+}
+
+export function setCachedThumb(key, src, isBlob = false) {
+  if (!key || !src) return;
+  const existing = resolvedThumbCache.get(key);
+  if (existing && existing.isBlob && existing.src !== src) {
+    URL.revokeObjectURL(existing.src);
+  }
+  if (resolvedThumbCache.has(key)) {
+    resolvedThumbCache.delete(key);
+  }
+  resolvedThumbCache.set(key, { src, isBlob });
+
+  while (resolvedThumbCache.size > MAX_THUMB_CACHE_ENTRIES) {
+    const oldestKey = resolvedThumbCache.keys().next().value;
+    const oldest = resolvedThumbCache.get(oldestKey);
+    resolvedThumbCache.delete(oldestKey);
+    if (oldest?.isBlob && oldest.src) {
+      URL.revokeObjectURL(oldest.src);
+    }
+  }
+}
+
+export function invalidateCachedThumb(key, expectedSrc) {
+  if (!key) return;
+  const entry = resolvedThumbCache.get(key);
+  if (entry && (!expectedSrc || entry.src === expectedSrc)) {
+    resolvedThumbCache.delete(key);
+    if (entry.isBlob && entry.src) {
+      URL.revokeObjectURL(entry.src);
+    }
+  }
+}
+
+export function clearThumbnailCache() {
+  for (const entry of resolvedThumbCache.values()) {
+    if (entry?.isBlob && entry.src) {
+      URL.revokeObjectURL(entry.src);
+    }
+  }
+  resolvedThumbCache.clear();
+}
+
 export function isThumbnailCandidate(name) {
   const ext = (name || '').split('.').pop().toLowerCase();
   if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic'].includes(ext)) return 'image';
@@ -14,32 +71,37 @@ export function isThumbnailCandidate(name) {
   return null;
 }
 
-// Serialize heavy lazy client thumbnail work (PDF/video) to at most 2 concurrent tasks
-const pendingQueue = [];
-let activeSlots = 0;
+// Serialize heavy lazy client thumbnail work (PDF/video) to at most 2 concurrent tasks,
+// and desktop backend thumbnail preparation to at most 3 concurrent tasks.
+function createLimiter(maxConcurrent) {
+  const queue = [];
+  let active = 0;
+  return function runLimited(fn) {
+    return new Promise((resolve, reject) => {
+      const start = async () => {
+        active++;
+        try {
+          resolve(await fn());
+        } catch (e) {
+          reject(e);
+        } finally {
+          active--;
+          const next = queue.shift();
+          if (next) next();
+        }
+      };
 
-export function runWithThumbSlot(fn) {
-  return new Promise((resolve, reject) => {
-    const start = async () => {
-      activeSlots++;
-      try {
-        resolve(await fn());
-      } catch (e) {
-        reject(e);
-      } finally {
-        activeSlots--;
-        const next = pendingQueue.shift();
-        if (next) next();
+      if (active < maxConcurrent) {
+        start();
+      } else {
+        queue.push(start);
       }
-    };
-
-    if (activeSlots < 2) {
-      start();
-    } else {
-      pendingQueue.push(start);
-    }
-  });
+    });
+  };
 }
+
+export const runWithThumbSlot = createLimiter(2);
+export const runWithDesktopThumbSlot = createLimiter(3);
 
 function canvasToJpegBytes(canvas) {
   return new Promise((resolve, reject) => {
@@ -74,7 +136,7 @@ async function generateImageThumbBytes(objectOrRemoteUrl) {
   return await new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    const timer = setTimeout(() => reject(new Error('Image thumbnail timeout')), 6000);
+    const timer = setTimeout(() => reject(new Error('Image thumbnail timeout')), 15000);
 
     img.onload = async () => {
       clearTimeout(timer);
@@ -108,10 +170,11 @@ async function generateVideoThumbBytes(objectOrRemoteUrl) {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'metadata';
+    video.preload = 'auto';
     video.crossOrigin = 'anonymous';
 
     let settled = false;
+    let seekTriggered = false;
     const cleanup = () => {
       video.removeAttribute('src');
       video.load();
@@ -124,9 +187,11 @@ async function generateVideoThumbBytes(objectOrRemoteUrl) {
       reject(new Error(msg));
     };
 
-    const timer = setTimeout(() => fail('Video thumbnail timeout'), 7000);
+    const timer = setTimeout(() => fail('Video thumbnail timeout'), 15000);
 
-    video.onloadeddata = () => {
+    const triggerSeek = () => {
+      if (settled || seekTriggered) return;
+      seekTriggered = true;
       const targetTime = Number.isFinite(video.duration) && video.duration > 0
         ? Math.min(1.0, video.duration * 0.25)
         : 0.1;
@@ -138,8 +203,15 @@ async function generateVideoThumbBytes(objectOrRemoteUrl) {
       }
     };
 
+    video.onloadeddata = triggerSeek;
+    video.oncanplay = triggerSeek;
+
     video.onseeked = async () => {
       if (settled) return;
+      if (!video.videoWidth || !video.videoHeight) {
+        fail('Video frame has zero dimensions');
+        return;
+      }
       try {
         const { width, height } = computeScaledDimensions(video.videoWidth, video.videoHeight);
         const canvas = document.createElement('canvas');
