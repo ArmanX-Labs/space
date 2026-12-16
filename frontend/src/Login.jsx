@@ -19,6 +19,7 @@ const Login = ({ onLoginSuccess }) => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const isMobile = isCapacitor();
+  const isDesktop = isTauri();
   const currentServer = getServerUrl();
   const [showServerConfig, setShowServerConfig] = useState(isMobile && !currentServer);
   const [customServer, setCustomServer] = useState(currentServer || '');
@@ -212,7 +213,8 @@ const Login = ({ onLoginSuccess }) => {
           )}
         </AnimatePresence>
 
-        {/* Server URL Settings */}
+        {/* Server URL Settings (not shown on desktop: Tauri talks to its own local backend over IPC) */}
+        {!isDesktop && (
         <div className="server-config-section">
           <button
             type="button"
@@ -236,14 +238,12 @@ const Login = ({ onLoginSuccess }) => {
                 <div className="server-config-hint">
                   {isMobile
                     ? 'Space Server URL (default: https://space.armanx.online):'
-                    : isTauri()
-                      ? 'Desktop runs locally and syncs automatically via Telegram.'
-                      : 'Server URL (defaults to current host):'}
+                    : 'Server URL (defaults to current host):'}
                 </div>
                 <div className="server-config-row">
                   <input
                     type="text"
-                    placeholder={isTauri() ? 'http://127.0.0.1:3000' : 'https://space.armanx.online'}
+                    placeholder="https://space.armanx.online"
                     value={customServer}
                     onChange={e => setCustomServer(e.target.value)}
                   />
@@ -264,6 +264,7 @@ const Login = ({ onLoginSuccess }) => {
             )}
           </AnimatePresence>
         </div>
+        )}
       </motion.div>
     </div>
   );
